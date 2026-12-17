@@ -25,7 +25,7 @@ safari t5 logs                 # console
 safari t5 logs --errors        # or --warn
 safari t5 logs --new           # only lines since your last logs call
 safari t5 logs --net           # requests, with ids like n4
-safari t5 logs --net -p .jpg   # images, scripts and styles only with -p (a plain substring)
+safari t5 logs --net -p '\.jpg'   # case-insensitive regex, substring if invalid. Use -p to include static assets.
 safari t5 logs --id n4         # one request: headers both ways, request body, response body
 safari t5 logs --clear
 ```

@@ -9,7 +9,8 @@ import UniformTypeIdentifiers
 enum Capture {
     /// Screen bounds and owner pid of a window, from the window server.
     static func window(_ wid: Int) -> (bounds: CGRect, pid: pid_t)? {
-        guard let list = CGWindowListCopyWindowInfo([.optionIncludingWindow], CGWindowID(wid)) as? [[String: Any]],
+        guard let id = CGWindowID(exactly: wid), id != 0,
+              let list = CGWindowListCopyWindowInfo([.optionIncludingWindow], id) as? [[String: Any]],
               let w = list.first,
               let b = w[kCGWindowBounds as String] as? NSDictionary,
               let rect = CGRect(dictionaryRepresentation: b),
@@ -20,7 +21,8 @@ enum Capture {
     /// False when the window is on another Space, in a hidden app or minimized: macOS does
     /// not render it then, so it cannot be captured.
     static func onScreen(_ wid: Int) -> Bool {
-        let list = CGWindowListCopyWindowInfo([.optionIncludingWindow], CGWindowID(wid)) as? [[String: Any]]
+        guard let id = CGWindowID(exactly: wid), id != 0 else { return false }
+        let list = CGWindowListCopyWindowInfo([.optionIncludingWindow], id) as? [[String: Any]]
         return list?.first?[kCGWindowIsOnscreen as String] as? Bool ?? false
     }
 
@@ -56,10 +58,11 @@ enum Capture {
         guard AXIsProcessTrusted() else { return nil }
         let app = AXUIElementCreateApplication(pid)
         guard let wins = attr(app, kAXWindowsAttribute) as? [AXUIElement] else { return nil }
-        guard let win = wins.first(where: { w in
+        let matches = wins.filter { w in
             guard let f = frame(w) else { return false }
-            return abs(f.minX - bounds.minX) < 2 && abs(f.minY - bounds.minY) < 2 && abs(f.width - bounds.width) < 2
-        }) else { return nil }
+            return abs(f.minX - bounds.minX) < 2 && abs(f.minY - bounds.minY) < 2 && abs(f.width - bounds.width) < 2 && abs(f.height - bounds.height) < 2
+        }
+        guard let win = matches.first, matches.allSatisfy({ CFEqual($0, win) }) else { return nil }
 
         var queue: [(el: AXUIElement, parent: AXUIElement?, depth: Int)] = [(win, nil, 0)]
         var head = 0
@@ -108,10 +111,11 @@ enum Capture {
         // While a dialog is up Safari can report an empty window list; the focused window still works.
         var wins = attr(app, kAXWindowsAttribute) as? [AXUIElement] ?? []
         if let f = attr(app, kAXFocusedWindowAttribute) { wins.append(f as! AXUIElement) }
-        guard let win = wins.first(where: { w in
+        let matches = wins.filter { w in
             guard let f = frame(w) else { return false }
-            return abs(f.minX - bounds.minX) < 2 && abs(f.minY - bounds.minY) < 2 && abs(f.width - bounds.width) < 2
-        }) else { return nil }
+            return abs(f.minX - bounds.minX) < 2 && abs(f.minY - bounds.minY) < 2 && abs(f.width - bounds.width) < 2 && abs(f.height - bounds.height) < 2
+        }
+        guard let win = matches.first, matches.allSatisfy({ CFEqual($0, win) }) else { return nil }
         var queue = [(win, 0)], head = 0
         var found: AXUIElement?
         while head < queue.count && head < 400 {

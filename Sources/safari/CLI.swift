@@ -13,11 +13,11 @@ enum CLI {
         ("go", "[T] go URL|back|forward|reload [--delay S]  load and wait (S: seconds since the site's last load, e.g. 8-14)"),
         ("read", "[T] read [-q Q] [--all] [--full] [--diff] [--ref R] [--sel CSS] [--max N] [--offset K] [-o FILE]"),
         ("text", "[T] text [-q Q] [--diff] [--ref R] [--sel CSS] [--max N] [--offset K] [-o FILE]   page as markdown"),
-        ("links", "[T] links [-q Q] [--ref R] [--sel CSS] [--max N] [--offset K] [-o FILE]"),
+        ("links", "[T] links [-q Q] [--diff] [--ref R] [--sel CSS] [--max N] [--offset K] [-o FILE]"),
         ("table", "[T] table [--sel CSS|--ref R] [--rows CSS] [--max N] [--offset K] [-o FILE]   TSV or --json (whole rows, no --offset)"),
         ("crawl", "T crawl [--next TEXT] [--pages N (5)] [--delay S] [--sel CSS|--rows CSS] [-o FILE]   from this page on: table, next page, repeat"),
         ("click", "[T] click R [--right] [--answer accept|dismiss|TEXT] [--popups] [--os|--background [--ax]]"),
-        ("dblclick", "[T] dblclick R [--os|--background]"),
+        ("dblclick", "[T] dblclick R [--answer accept|dismiss|TEXT] [--popups] [--os|--background]"),
         ("hover", "[T] hover R [--os|--background]"),
         ("drag", "[T] drag R --to R2|CSS        drag and drop"),
         ("fill", "[T] fill R TEXT | fill R=V R2=V2 …  (true/false for checkboxes) [--submit] [--os|--background [--ax]]   --submit: then Enter"),
@@ -25,7 +25,7 @@ enum CLI {
         ("uncheck", "[T] uncheck R"),
         ("type", "[T] type [R] TEXT [--submit] [--os|--background]   append key by key; without R into the focused field"),
         ("select", "[T] select R OPTION | select R TEXT   (option of a <select>; text in a field or editor)"),
-        ("key", "[T] key KEY [R] [--os|--background]        Enter, Escape, cmd+a, shift+Tab…"),
+        ("key", "[T] key KEY [R] [--popups] [--os|--background]        Enter, Escape, cmd+a, shift+Tab…"),
         ("scroll", "[T] scroll [DY] [R] [--os|--background]"),
         ("wait", "[T] wait TEXT | --ref R | --sel CSS | --load  [--gone] [--timeout S]"),
         ("upload", "[T] upload R FILE…"),
@@ -37,16 +37,16 @@ enum CLI {
         ("highlight", "[T] highlight R [--for S (5; 0 = until --hide)] | highlight --hide   box around R in the user's view"),
         ("route", "[T] route PATTERN [--status N] [--body TEXT|@FILE] [--type CT] [--resp-header H] [--delay MS] | --block | --redirect URL | --header H  [--global [--doc]] | route --list   the tab's fetch/XHR; --global: every request kind (scripts, images, frames; --doc pages) in EVERY tab"),
         ("unroute", "[T] unroute [PATTERN]         remove one route, or all"),
-        ("storage", "[T] storage [local|session] [KEY [VALUE]] [--delete KEY] [--clear]   list, get or set web storage"),
+        ("storage", "[T] storage [local|session] [KEY [VALUE]] [--delete KEY] [--clear] [--max N]   list, get or set web storage"),
         ("cookies", "[T] cookies [NAME [VALUE]] [--domain D] [--delete NAME] [--clear] [--max N]   list, get or set the site's cookies"),
         ("pdf", "[T] pdf [-o FILE]             the page as a paged PDF → path (a snapshot: images that need a login may be missing)"),
         ("state", "[T] state save|load FILE      the site's cookies and web storage to a file (0600) and back; load reloads"),
         ("drop", "[T] drop R FILE… [--text T]   drop files (or text) onto a drop zone"),
         ("record", "T record | T record --stop [--as playwright]   record what the user does in the tab; --stop prints it as commands (or a Playwright test)"),
         ("network", "[T] network offline|online | slow MS|fast   the page's fetch/XHR fail, or wait MS before they go"),
-        ("video", "[T] video start [-o FILE.mp4] | video stop   record the tab's window (HEVC .mp4; it must be on this desktop)"),
+        ("video", "[T] video start [-o FILE.mp4] | video stop   record the tab's window (HEVC .mp4, Screen Recording permission, current desktop; switching tabs changes what is recorded)"),
         ("emulate", "[T] emulate dark|light reduced-motion|motion print|screen | emulate off   fake media features for the tab"),
-        ("show", "T show                        make the tab visible"),
+        ("show", "[T] show                        make the tab visible"),
         ("close", "T close | close --agents   (--agents: every agent tab not on screen)"),
         ("resize", "[T] resize W H               viewport size of a tab you opened (moves it to its own window first)"),
         ("downloads", "downloads [--wait] [--timeout S]   recent downloads; --wait until one finishes"),
@@ -65,7 +65,7 @@ enum CLI {
         --background --ax: Accessibility click or fill in a selected tab of inactive Safari.
         --json (any verb): one JSON object on stdout (ok, kind, tab, url, text or rows, notes), nothing on stderr.
 
-        """ + verbs.filter { !["dblclick", "hover", "uncheck"].contains($0.name) }.map { "  safari " + $0.usage }.joined(separator: "\n")
+        """ + verbs.filter { !["uncheck"].contains($0.name) }.map { "  safari " + $0.usage }.joined(separator: "\n")
     }
 
     private static let valued: [String: String] = [
@@ -91,7 +91,7 @@ enum CLI {
             "table": ["ref", "selector", "rows", "max_chars", "offset", "out"],
             "crawl": ["selector", "rows", "next", "pages", "delay", "out"], "rate": [],
             "click": el.union(["answer", "right", "popups"]), "drag": ["ref", "selector", "xy", "to"], "dblclick": el.union(["answer", "popups"]), "hover": el,
-            "fill": el.union(["submit"]), "check": ["ref", "selector", "xy"], "uncheck": ["ref", "selector", "xy"], "type": el.union(["submit"]), "select": el, "key": el.union(["popups"]), "scroll": el,
+            "fill": el.union(["submit"]), "check": ["ref", "selector", "xy"], "uncheck": ["ref", "selector", "xy"], "type": el.union(["submit"]), "select": el.subtracting(["os"]), "key": el.union(["popups"]), "scroll": el,
             "wait": ["ref", "selector", "gone", "timeout", "load"], "upload": el.subtracting(["os"]), "dialog": [],
             "js": ["ref", "selector", "xy", "max_chars", "out"], "shot": ["ref", "selector", "region", "max_width", "out", "full"],
             "logs": ["net", "errors", "warn", "new", "pattern", "id", "limit", "clear"],
@@ -133,7 +133,7 @@ enum CLI {
         guard let verb = rest.first else { throw Usage(msg: tab == nil ? help : "missing verb after \(tab!)\n\n" + help) }
         rest.removeFirst()
         // SAFARI_TAB=t5 makes t5 the tab for commands that name none (one per agent).
-        if tab == nil, !global.contains(verb), !["help", "-h", "--help"].contains(verb), !(verb == "close" && rest.contains("--agents")),
+        if tab == nil, !(verb == "video" && rest.first == "stop"), !global.contains(verb), !["help", "-h", "--help"].contains(verb), !(verb == "close" && rest.contains("--agents")),
            let e = ProcessInfo.processInfo.environment["SAFARI_TAB"], !e.isEmpty {
             guard isTab(e) else { throw Usage(msg: "SAFARI_TAB must be a tab id like t3, not \(e)") }
             tab = e
@@ -405,8 +405,8 @@ enum CLI {
                 if let o = o["out"] {
                     file = URL(fileURLWithPath: (o as NSString).expandingTildeInPath).path
                 } else {
-                    let ms = Int(Date().timeIntervalSince1970 * 1000) % 100_000_000
-                    file = FileManager.default.temporaryDirectory.appendingPathComponent("safari-cli/video-\(ms).mp4").path
+                    let key = UUID().uuidString
+                    file = FileManager.default.temporaryDirectory.appendingPathComponent("safari-cli/video-\(key).mp4").path
                 }
                 guard file.lowercased().hasSuffix(".mp4") else { throw bad("video -o needs a .mp4 file") }
                 args["file"] = file

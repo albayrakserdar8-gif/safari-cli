@@ -132,13 +132,14 @@ final class ExtBrowser {
               let x = r["x"] as? Double, let y = r["y"] as? Double, let w = r["width"] as? Double, let h = r["height"] as? Double,
               let list = CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else { return nil }
         let safari = Set(NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.Safari").map { Int($0.processIdentifier) })
-        let match = list.first { info in
+        let matches = list.filter { info in
             guard let pid = info[kCGWindowOwnerPID as String] as? Int, safari.contains(pid),
                   info[kCGWindowLayer as String] as? Int == 0,
                   let b = info[kCGWindowBounds as String] as? NSDictionary, let rect = CGRect(dictionaryRepresentation: b) else { return false }
             return abs(rect.minX - x) < 2 && abs(rect.minY - y) < 2 && abs(rect.width - w) < 2 && abs(rect.height - h) < 2
         }
-        return match?[kCGWindowNumber as String] as? Int
+        guard matches.count == 1 else { return nil }
+        return matches[0][kCGWindowNumber as String] as? Int
     }
 
     /// Replaces the tab's network rules (`safari route`). False: the tab moved (re-sync and retry).
@@ -185,9 +186,10 @@ final class ExtBrowser {
         }
     }
 
-    func resize(_ wid: Int, width: Int, height: Int) throws -> Bool {
+    func resize(_ wid: Int, xid: Int?, width: Int, height: Int) throws -> Bool {
         do {
-            _ = try bridge.call("resize", ["w": wid, "width": width, "height": height])
+            guard let xid else { throw ToolError("No Safari tab id for resize.") }
+            _ = try bridge.call("resize", ["w": wid, "x": xid, "width": width, "height": height])
             return true
         } catch let e as ToolError where e.msg.hasPrefix("unknown op") {
             return false

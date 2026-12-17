@@ -5,6 +5,7 @@ let package = Package(
     name: "safari-cli",
     platforms: [.macOS(.v14)],
     targets: [
-        .executableTarget(name: "safari", path: "Sources/safari")
+        .executableTarget(name: "safari", path: "Sources/safari"),
+        .testTarget(name: "SafariTests", dependencies: ["safari"], path: "Tests/Unit")
     ]
 )

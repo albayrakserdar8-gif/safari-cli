@@ -116,7 +116,12 @@ final class Tools {
     }
 
     /// Window server id for a tab's window, for capture, real input and native dialogs.
-    private func cg(_ wid: Int) -> Int { safari.cgWindow(wid) ?? -1 }
+    private func cg(_ wid: Int) throws -> Int {
+        guard let n = safari.cgWindow(wid), n > 0, CGWindowID(exactly: n) != nil else {
+            throw ToolError("Cannot uniquely identify the Safari window. Move or resize overlapping windows and retry.")
+        }
+        return n
+    }
     private var tabs: [Int: Tab] = [:]
     /// Ids in Safari's order: windows front to back, tabs left to right.
     private var order: [Int] = []
@@ -225,11 +230,29 @@ final class Tools {
             return [.text(a["stop"] as? Bool == true ? Tools.recordLines(v, playwright: a["as"] as? String == "playwright").text : v)]
         case "emulate": return [.text(try emulate(a))]
         case "video":
-            if a["action"] as? String == "stop" { return [.text(try Video.stop())] }
+            if a["action"] as? String == "stop" { return [.text(try Video.stop(tab: a["tab"] as? String))] }
+            if a["action"] as? String == "consume" {
+                Video.consume(a["key"] as? String ?? "")
+                return [.text("consumed")]
+            }
+            if a["action"] as? String == "confirm" {
+                guard let s = try Video.state(), s.key.uuidString == a["key"] as? String,
+                      s.status == "recording", !s.stopping else { throw ToolError("Recording is no longer starting.") }
+                do {
+                    try sync(seen: false)
+                    guard let id = Int(s.tab.dropFirst()), let t = tabs[id], t.visible, t.xid == s.xid,
+                          try cg(t.pos.wid) == s.wid, Capture.onScreen(s.wid) else {
+                        throw ToolError("Recording target changed during startup.")
+                    }
+                    try s.write(".ok")
+                } catch { try? s.write(".stop"); throw error }
+                return [.text("confirmed")]
+            }
             let id = try resolve(a)
-            guard let t = tabs[id] else { throw gone(id) }
+            try sync(seen: false)
+            guard let t = tabs[id], let xid = t.xid else { throw gone(id) }
             guard t.visible else { throw ToolError("t\(id) is not the visible tab of its window, so its window shows another page; `safari t\(id) show` it (or resize it into a window of its own) first.") }
-            return [.text(try Video.start(wid: cg(t.pos.wid), file: a["file"] as? String ?? "", tab: "t\(id)"))]
+            return [.text(try Video.start(wid: cg(t.pos.wid), xid: xid, file: a["file"] as? String ?? "", tab: "t\(id)"))]
         case "network":
             var r = a
             r["pattern"] = "*"
@@ -391,7 +414,8 @@ final class Tools {
                     if c[i].value >= 0x20, c[i].value != 0x7F { l.append(c[i]) }
                     i += 1
                 }
-                let line = String(l)
+                let line = String(l).replacingOccurrences(of: "\u{2028}", with: "\\u2028")
+                    .replacingOccurrences(of: "\u{2029}", with: "\\u2029")
                 if line != header {
                     if !playwright { out.append(line) }
                     else if line.hasPrefix("# → ") { out.append("  await expect(page).toHaveURL(\(J(String(line.dropFirst(4)))));") }
@@ -509,12 +533,13 @@ final class Tools {
             if !found.isEmpty || (!pending && (link.isEmpty || Date().timeIntervalSince(t0) > 0.4)) || Date().timeIntervalSince(t0) > 1.5 { break }
             usleep(100_000)
         }
-        if found.isEmpty, !link.isEmpty, waitedFor.isEmpty, let x = (try? safari.newTab(in: t.pos.wid, url: link))?.xid {
+        if found.isEmpty, !link.isEmpty, waitedFor.isEmpty, let x = popup(t, link) {
             found = [x]
         }
-        let out = adopt(found)
+        let out = adopt(found, source: t)
         // Safari shows a popup it opened itself; the user keeps what they were looking at.
-        if let v = visible, tabs[v] != nil, found.contains(where: { x in tabs.values.first { $0.xid == x }?.visible == true }) {
+        if let v = visible, (try? sync(seen: false)) != nil, tabs[v]?.pos.wid == t.pos.wid,
+           tabs.values.contains(where: { $0.pos.wid == t.pos.wid && $0.visible && opened.contains($0.id) && found.contains($0.xid ?? -1) }) {
             try? guardedOp(v) { try safari.select($0, $1) }
             try? sync()
         }
@@ -522,11 +547,11 @@ final class Tools {
     }
 
     /// Makes the tabs with these Safari ids agent tabs and waits for their pages: " → opened tN: …" each.
-    private func adopt(_ xids: [Int], note: String = "") -> String {
+    private func adopt(_ xids: [Int], source: Tab, note: String = "") -> String {
         guard !xids.isEmpty, (try? sync()) != nil else { return "" }
         var out = ""
         for x in xids {
-            guard let nid = tabs.values.first(where: { $0.xid == x })?.id, !opened.contains(nid) else { continue }
+            guard let nid = tabs.values.first(where: { $0.xid == x && $0.priv == source.priv })?.id, !opened.contains(nid) else { continue }
             opened.insert(nid)
             saveState()
             let (text, _, status) = waitLoad(nid, marked: false, from: "about:blank", timeout: 10, grace: 4)
@@ -537,14 +562,34 @@ final class Tools {
         return out
     }
 
+    static func allowedPopup(_ link: String) -> Bool {
+        guard let url = URLComponents(string: link), let host = url.host, !host.isEmpty else { return false }
+        return ["http", "https"].contains(url.scheme?.lowercased() ?? "")
+    }
+
+    // The extension can fall back to a normal window. Never give that fallback the URL.
+    private func popup(_ source: Tab, _ link: String) -> Int? {
+        guard Self.allowedPopup(link), ext.checksXid,
+              let p = try? safari.newTab(in: source.pos.wid, url: ""), let xid = p.xid else { return nil }
+        let expected = Expect(count: -1, url: nil, xid: xid)
+        guard p.ref.wid == source.pos.wid, let list = try? safari.listTabs(),
+              list.contains(where: { $0.xid == source.xid && $0.ref.wid == source.pos.wid && $0.priv == source.priv }),
+              list.contains(where: { $0.xid == xid && $0.ref == p.ref && $0.priv == source.priv }),
+              (try? safari.setURL(p.ref, link, expected)) == true else {
+            _ = try? safari.close(p.ref, expected)
+            return nil
+        }
+        return xid
+    }
+
     /// window.open calls Safari blocked (a dispatched click is no user gesture), opened here as
     /// background agent tabs when the action asked for it (--popups). The page gets no window
     /// handle back, so it loses window.opener; only http(s) addresses are opened.
     private func openBlocked(_ id: Int, _ urls: [String]) -> String {
         guard let t = tabs[id] else { return "" }
-        let ok = urls.filter { u in URL(string: u).map { ["http", "https"].contains($0.scheme?.lowercased() ?? "") } ?? false }
-        let xids = ok.prefix(3).compactMap { (try? safari.newTab(in: t.pos.wid, url: $0))?.xid }
-        return adopt(xids, note: " (no window.opener)")
+        let ok = urls.filter(Self.allowedPopup)
+        let xids = ok.prefix(3).compactMap { popup(t, $0) }
+        return adopt(xids, source: t, note: " (no window.opener)")
     }
 
     /// With `seen` false the fresh addresses and titles do not count as read by this call, so a
@@ -815,7 +860,8 @@ final class Tools {
                 // Old agents stay in open documents across daemon upgrades. Check before dispatch.
                 let guardMode = op["background"] as? Bool == true
                     ? "if(!__smcp.background)return JSON.stringify({e:'reload this tab before using --background'})\n" : ""
-                return guardMode + "return __smcp.call(\(jsonString(o)))"
+                let axGuard = op["token"] == nil ? "" : "if(!__smcp.axTokens)return JSON.stringify({e:'reload this tab before using --ax'});"
+                return guardMode + axGuard + "return __smcp.call(\(jsonString(o)))"
             }
             if top, op["list"] == nil, let held = env["rt"] as? String { routeReport(id, held, env["u0"] as? String) }
             return env
@@ -1106,7 +1152,9 @@ final class Tools {
             // A tab for a private window opens blank and gets its URL only once it is known to be
             // private: if the window is gone, `newtab` falls back to a normal one.
             var loadLater = false
-            if !priv, a["window"] as? Bool == true {
+            if priv, a["window"] as? Bool == true {
+                pos = try openPrivateWindow(url)
+            } else if !priv, a["window"] as? Bool == true {
                 pos = try safari.newTab(in: nil, url: url)
             } else if priv, let wid = cands.first?.pos.wid {
                 let p = try safari.newTab(in: wid, url: "")
@@ -1172,6 +1220,7 @@ final class Tools {
         case "select":
             let id = try resolve(a)
             try guardedOp(id) { try safari.select($0, $1) }
+            try sync()
             shown.insert(id)
             return "selected t\(id)"
         case "closeagents":
@@ -1434,10 +1483,10 @@ final class Tools {
                 next.removeAll { $0["net"] as? String == net }
                 head = net == "offline" ? "t\(id) online again" : "t\(id) no longer slowed"
             } else if let p = a["pattern"] as? String {
-                guard list.contains(where: { $0["p"] as? String == p }) else {
+                guard list.contains(where: { $0["p"] as? String == p && $0["net"] == nil }) else {
                     throw ToolError("no route \(p) on t\(id)" + (list.isEmpty ? "" : "; routes: " + list.compactMap { $0["p"] as? String }.joined(separator: ", ")))
                 }
-                next.removeAll { $0["p"] as? String == p }
+                next.removeAll { $0["p"] as? String == p && $0["net"] == nil }
                 head = "removed route \(p)"
             } else {
                 head = list.isEmpty ? "no routes" : "removed \(list.count) route\(list.count == 1 ? "" : "s")"
@@ -1515,6 +1564,8 @@ final class Tools {
     /// copy lives in one site's sessionStorage, with the route lease, so it is sent again after the
     /// tab moves to another site and renewed every routeRenew.
     private var media: [Int: [String: String]] = [:]
+    // Remember origins reached by old installed extensions that persisted overrides.
+    private var mediaCopies: [Int: Set<String>] = [:]
     private var mediaSent: [Int: (origin: String, at: Date)] = [:]
 
     private func emulate(_ a: [String: Any]) throws -> String {
@@ -1540,17 +1591,26 @@ final class Tools {
         }
         if let e = j["e"] as? String { throw ToolError(e.contains("setMedia") ? "The extension's main.js predates emulate; rebuild it with Extension/build.sh, then reload the tab." : e) }
         let v = j["v"] as? [String: Any] ?? [:]
-        mediaSent[id] = f == nil ? nil : (Tools.origin(tabs[id]?.url) ?? "", Date())
+        let origin = Tools.origin(tabs[id]?.url) ?? ""
+        if f == nil {
+            mediaCopies[id]?.remove(origin)
+            if mediaCopies[id]?.isEmpty == true { mediaCopies[id] = nil }
+        } else { mediaCopies[id, default: []].insert(origin) }
+        mediaSent[id] = f == nil ? nil : (origin, Date())
         return (v["r"] as? Int ?? 0, v["s"] as? Int ?? 0)
     }
 
     /// After each call: tabs that moved to another site get their media features again (a page
     /// loaded since started without them), and long-lived ones a fresh lease.
     private func followMedia() {
+        for (id, origins) in mediaCopies where media[id] == nil {
+            guard let t = tabs[id] else { mediaCopies[id] = nil; continue }
+            if origins.contains(Tools.origin(t.url) ?? ""), !blocked.contains(id) { _ = try? sendMedia(id, nil) }
+        }
         for (id, f) in media {
             guard let t = tabs[id] else { media[id] = nil; mediaSent[id] = nil; continue }
             let o = Tools.origin(t.url) ?? ""
-            if let s = mediaSent[id], s.origin == o, Date().timeIntervalSince(s.at) < Tools.routeRenew { continue }
+            if id != callTab, let s = mediaSent[id], s.origin == o, Date().timeIntervalSince(s.at) < Tools.routeRenew { continue }
             if blocked.contains(id) { continue }
             _ = try? sendMedia(id, f)
         }
@@ -1696,10 +1756,8 @@ final class Tools {
         // Resizing resizes the whole window: a tab that shares one with the user's tabs (or with
         // other agent tabs) first moves into a window of its own.
         var moved = ""
+        guard opened.contains(id) else { throw ToolError("Only tabs opened by safari can be resized.") }
         if tabs.values.contains(where: { $0.pos.wid == t.pos.wid && $0.id != id }) {
-            guard opened.contains(id) else {
-                throw ToolError("t\(id) is not a tab safari opened; resizing would resize the user's window. Open one with `safari open URL` and resize that.")
-            }
             guard !t.priv else {
                 throw ToolError("t\(id) is a private tab in a shared window; open one with `safari open URL --private --window` and resize that.")
             }
@@ -1733,7 +1791,12 @@ final class Tools {
         var v = try size()
         for _ in 0..<3 {
             if v[2] == w && v[3] == h { break }
-            guard try safari.resize(t.pos.wid, width: w + v[0] - v[2], height: h + v[1] - v[3]) else {
+            try sync(seen: false)
+            guard let now = tabs[id], now.xid == t.xid, now.pos.wid == t.pos.wid, opened.contains(id),
+                  !tabs.values.contains(where: { $0.pos.wid == t.pos.wid && $0.id != id }) else {
+                throw ToolError("The window changed before resize.")
+            }
+            guard try safari.resize(t.pos.wid, xid: t.xid, width: w + v[0] - v[2], height: h + v[1] - v[3]) else {
                 throw ToolError("The Safari CLI Bridge extension is out of date and cannot resize; rebuild it with Extension/build.sh.")
             }
             usleep(200_000)
@@ -1998,7 +2061,12 @@ final class Tools {
               tabs.values.filter({ $0.visible && $0.url == tab.url }).count == 1 else {
             throw ToolError("--ax needs one selected tab with this URL; no tabs were switched")
         }
+        let wid = try cg(tab.pos.wid)
+        guard Capture.onScreen(wid) else { throw ToolError("--ax: the tab's window is on another desktop (Space), minimized or hidden. No action sent") }
+        let token = UUID().uuidString
         var op = pick(a, ["ref", "selector", "action", "background"])
+        op["token"] = token
+        defer { _ = try? agentCall(id, ["op": "axEnd", "token": token, "cancel": true]) }
         op["op"] = "axInfo"
         guard let target = try agentCall(id, op)["v"] as? [String: Any],
               let dom = target["dom"] as? String, let role = target["role"] as? String,
@@ -2007,11 +2075,9 @@ final class Tools {
             throw ToolError("--ax could not identify a supported target")
         }
         let text = action == "fill" ? a["text"] as? String : nil
-        // Always: a cancel also removes a temporary id given to the control, armed or not.
-        defer { _ = try? agentCall(id, ["op": "axEnd", "cancel": true]) }
-        try BackgroundAX.perform(wid: cg(tab.pos.wid), url: tab.url, dom: dom, role: role, text: text) {
+        try BackgroundAX.perform(wid: wid, url: tab.url, dom: dom, role: role, text: text) {
             try sync(seen: false)
-            guard let now = tabs[id], now.visible, now.xid == xid, now.url == tab.url, now.pos.wid == tab.pos.wid else {
+            guard let now = tabs[id], now.visible, now.xid == xid, now.url == tab.url, now.pos.wid == tab.pos.wid, try cg(now.pos.wid) == wid else {
                 throw ToolError("--ax target tab changed; no action sent")
             }
             op["op"] = "axStart"
@@ -2022,7 +2088,7 @@ final class Tools {
                 throw ToolError("--ax could not arm the page guards; no action sent")
             }
         }
-        var finish: [String: Any] = ["op": "axEnd"]
+        var finish: [String: Any] = ["op": "axEnd", "token": token]
         finish["text"] = text
         guard let result = try agentCall(id, finish)["v"] as? String else {
             throw ToolError("--ax could not verify the action; do not repeat automatically")
@@ -2037,13 +2103,16 @@ final class Tools {
         if background && a["os"] as? Bool == true { throw ToolError("--background cannot use --os") }
         let id = try resolve(a)
         if a["ax"] as? Bool == true { return try backgroundAX(id, a) }
+        if action == "select", a["os"] as? Bool == true { throw ToolError("select does not take --os") }
         if action == "wait" { return try waitFor(id, a) }
         if action == "dialog" {
+            try sync(seen: false)
             if background, blocked.contains(id) { throw ToolError("--background cannot answer a native dialog") }
             if !background, let r = try nativeDialog(id, a["text"] as? String ?? "accept") { return r }
         }
         // Tabs Safari creates from here on may be popups of this action (adoptPopups).
         let mayPop = ["click", "dblclick", "key"].contains(action) || a["submit"] != nil
+        if mayPop && !background { try sync(seen: false) }
         let bornN = mayPop && !background ? safari.born(after: nil)?.n : nil
         let dlN = mayPop && !background ? tabs[id].flatMap { safari.downloads($0.pos, xid: $0.xid) } : nil
         dlBase = dlN
@@ -2147,10 +2216,10 @@ final class Tools {
             if !pop.isEmpty { extra += pop; changed = true }
             if !blocked.isEmpty, a["popups"] as? Bool == true, !background {
                 let opened = openBlocked(id, blocked)
-                extra += opened.isEmpty ? " · popup blocked: " + blocked.prefix(3).map { clip($0, 100) }.joined(separator: ", ") + " (not http(s): not opened)" : opened
+                extra += opened.isEmpty ? " · popup blocked: " + blocked.prefix(3).map { clip($0, 100) }.joined(separator: ", ") + " (not opened)" : opened
                 changed = true
             } else if !blocked.isEmpty {
-                extra += " · popup blocked: " + blocked.prefix(3).map { clip($0, 100) }.joined(separator: ", ") + " (Safari blocks popups from a dispatched click: repeat with --popups to open it in a new tab, or --os)"
+                extra += " · popup blocked: " + blocked.prefix(3).map { clip($0, 100) }.joined(separator: ", ") + (["click", "dblclick", "key"].contains(action) && !background ? " (use --popups for supported links)" : " (check whether the form was submitted before retrying)")
                 changed = true
             }
         }
@@ -2166,13 +2235,21 @@ final class Tools {
 
     /// Answers a dialog Safari shows natively, via Accessibility. Only tried when the tab's last
     /// call timed out (walking AX wakes the page); otherwise act dialog sets the agent's answer.
+    private func restoreSelection(_ back: Tab?, replacing id: Int) {
+        guard let back, (try? sync(seen: false)) != nil,
+              tabs[id]?.visible == true, tabs[id]?.pos.wid == back.pos.wid,
+              let prior = tabs[back.id], prior.xid == back.xid, prior.pos.wid == back.pos.wid else { return }
+        _ = try? safari.select(prior.pos, expect(prior))
+        try? sync(seen: false)
+    }
+
     private func nativeDialog(_ id: Int, _ answer: String) throws -> String? {
         guard blocked.contains(id) else { return nil }
         guard Input.trusted(prompt: false), let t = tabs[id] else {
             throw ToolError("Answering this dialog needs Accessibility permission for the app running safari (your terminal) (System Settings > Privacy & Security > Accessibility), or answer it in Safari.")
         }
         if t.visible {
-            if let msg = Capture.dialog(wid: cg(t.pos.wid), answer: answer) {
+            if let msg = try Capture.dialog(wid: cg(t.pos.wid), answer: answer) {
                 blocked.remove(id)
                 return "answered dialog \(jsonString(clip(msg, 120))) (\(answer))"
             }
@@ -2182,9 +2259,8 @@ final class Tools {
         let back = tabs.values.first { $0.pos.wid == t.pos.wid && $0.visible }
         try guardedOp(id) { try safari.select($0, $1) }
         usleep(400_000)
-        let msg = Capture.dialog(wid: cg(t.pos.wid), answer: answer)
-        if let back { try? guardedOp(back.id) { try safari.select($0, $1) } }
-        try? sync()
+        defer { restoreSelection(back, replacing: id) }
+        let msg = try Capture.dialog(wid: cg(t.pos.wid), answer: answer)
         blocked.remove(id)
         guard let msg else { return "no dialog found in t\(id)" }
         return "answered dialog \(jsonString(clip(msg, 120))) (\(answer))" + (back.map { "; t\($0.id) is visible again" } ?? "")
@@ -2250,10 +2326,10 @@ final class Tools {
         let front = NSWorkspace.shared.frontmostApplication
         try guardedOp(id) { try safari.raise($0, $1) }
         defer {
-            if let back { try? guardedOp(back.id) { try safari.select($0, $1) } }
+            restoreSelection(back, replacing: id)
             if let front, front.bundleIdentifier != "com.apple.Safari" { front.activate() }
         }
-        let wid = cg(w)
+        let wid = try cg(w)
         var tries = 0
         while !Capture.onScreen(wid) && tries < 20 { usleep(100_000); tries += 1 }
         usleep(250_000)
@@ -2369,6 +2445,7 @@ final class Tools {
     private func js(_ a: [String: Any]) throws -> String {
         guard var code = a["code"] as? String else { throw ToolError("code required") }
         let id = try resolve(a)
+        if media[id] != nil || mediaCopies[id] != nil { _ = try sendMedia(id, media[id]) }
         let slot = nextID("s")
         // js skips `__smcp.call`, which is where a page drops a route copy we no longer stand behind.
         if routeTag[id] != nil || routeCopies[id] != nil { _ = try? agentCall(id, ["op": "nop"]) }
@@ -2481,7 +2558,7 @@ final class Tools {
             usleep(350_000)
         }
         // Put the user's visible tab back once the capture is done.
-        defer { if let back { try? guardedOp(back.id) { try safari.select($0, $1) } } }
+        defer { restoreSelection(back, replacing: id) }
         var o = pick(a, ["ref", "selector"])
         o["op"] = "geom"
         let g = try agentCall(id, o)["v"] as? [String: Any] ?? [:]
@@ -2501,7 +2578,7 @@ final class Tools {
         }
 
         guard !background else { throw ToolError("--background: Safari could not capture this tab through the extension") }
-        let wid = cg(w)
+        let wid = try cg(w)
         let (view, bounds) = try Capture.viewport(wid: wid, iw: iw, ih: ih)
         let z = iw > 0 ? Double(view.width) / iw : 1
 
@@ -2567,7 +2644,7 @@ final class Tools {
             var data = safari.capture(w)
             if data == nil {
                 guard !background else { throw ToolError("--background: Safari could not capture this tab through the extension") }
-                let wid = cg(w)
+                let wid = try cg(w)
                 if !Capture.onScreen(wid) {
                     try guardedOp(id) { try safari.raise($0, $1) }
                     raised = true

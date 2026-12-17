@@ -36,7 +36,9 @@ test: build
 	node --check "$${TMPDIR:-/tmp}/safari-agent.js"
 	awk '/static let mainSource = #"""/{f=1;next} /^    """#/{f=0} f' Sources/safari/PageAgent.swift > "$${TMPDIR:-/tmp}/safari-main.js"
 	node --check "$${TMPDIR:-/tmp}/safari-main.js"
+	node Tests/extension.cjs
 	Tests/smoke.sh
+	swift test
 
 # Live check against the real Safari (not part of `test`): needs the extension on; opens background tabs and closes them.
 test-live: build

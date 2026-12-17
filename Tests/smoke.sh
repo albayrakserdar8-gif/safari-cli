@@ -179,6 +179,14 @@ out=$("$BIN" status 2>&1)
 check "daemon starts and answers status" grep -q "daemon pid" <<<"$out"
 pid=$(sed -E 's/daemon pid ([0-9]+).*/\1/' <<<"$out")
 check "second call reaches the same daemon" bash -c '"$0" status | grep -q "pid $1 "' "$BIN" "$pid"
+# Old, PID-based state must never be used to signal a process or claim a partial file.
+printf partial >"$SAFARI_CLI_HOME/partial.mp4"
+printf '{"pid":999999,"file":"%s/partial.mp4","tab":"t1"}' "$SAFARI_CLI_HOME" >"$SAFARI_CLI_HOME/video.json"
+check "legacy video state fails safely" test "$(code video stop)" = 1
+check "legacy video leaves the file intact" test "$(cat "$SAFARI_CLI_HOME/partial.mp4")" = partial
+mv "$SAFARI_CLI_HOME/video.json" "$SAFARI_CLI_HOME/legacy.json"
+check "video stop without session" test "$(code video stop)" = 1
+check "select --os fails before acting" test "$(code t5 select e1 name --os)" = 2
 # Needs Safari: the unknown id makes the daemon list Safari's tabs.
 check "tool errors exit 1" test "$(code t999 read)" = 1
 reply=$(python3 -c '

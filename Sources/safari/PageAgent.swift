@@ -9,7 +9,7 @@ enum PageAgent {
     static let mainSource = #"""
     (function(){
     if(window.__smcpM)return;
-    var M=window.__smcpM={con:null,net:null,slots:{},v:2};
+    var M=window.__smcpM={con:null,net:null,slots:{},v:2,abortableXHR:true};
     // safari route for this tab's own fetch/XHR, kept per tab and site in sessionStorage so they
     // apply from the start of the next load. Network rules cannot be limited to one tab in
     // Safari, so the tab's fetch/XHR are routed here. A mocked request keeps its URL plus a
@@ -54,10 +54,10 @@ enum PageAgent {
     M.rchk=function(t,mine){var c=M.R;if(c&&c.o!==t){if(!mine||c.o.indexOf(mine)===0)rput(c=null)}
       else if(c&&c.x-DN()<c.t-60000){c.x=DN()+c.t;rput(c)}return c?c.o:''};
     // safari emulate: prefers-color-scheme, prefers-reduced-motion and the print media type, faked
-    // for this tab on one site (sessionStorage {f: {scheme, motion, media}, x: lease end}). Media
+    // for the current document, renewed by the daemon after navigation. Media
     // queries are rewritten: a matched feature becomes (min-width:0px), an unmatched one
     // (max-width:0px), in matchMedia and in the @media rules of stylesheets the page may read
-    // (cross-origin ones cannot be read and stay). Without the key nothing is installed.
+    // (cross-origin ones cannot be read and stay). Without emulation the browser keeps its own matchMedia.
     var MK='__smcp_media',MQT='(min-width:0px)',MQF='(max-width:0px)',morig=new WeakMap(),mhooked=0,mobs=null;M.E=null;
     function mrw(q){var f=M.E&&M.E.f;q=String(q);if(!f)return q;
       if(f.scheme)q=q.replace(/\(\s*prefers-color-scheme\s*:\s*(dark|light)\s*\)/gi,function(_,v){return v.toLowerCase()===f.scheme?MQT:MQF});
@@ -74,10 +74,14 @@ enum PageAgent {
         mobs=new MutationObserver(function(rs){if(!M.E)return;rs.forEach(function(r){[].forEach.call(r.addedNodes,function(e){if(e.tagName==='LINK')e.addEventListener('load',mapply,{once:true});else if(e.tagName==='STYLE')mapply()})})});
         mobs.observe(document,{childList:true,subtree:true});addEventListener('DOMContentLoaded',function(){if(M.E)mapply()});addEventListener('load',function(){if(M.E)mapply()})}
       return mhooked?mapply():{r:0,s:0}}
-    try{var m0=sessionStorage.getItem(MK);if(m0){var c0=JSON.parse(m0);if(c0&&c0.x>DN())mset(c0);else sessionStorage.removeItem(MK)}}catch(e){}
-    addEventListener('storage',function(e){if(e.key===MK)try{if(e.storageArea===sessionStorage)mset(JSON.parse(e.newValue||'null'))}catch(x){}});
-    // d: {f, t: lease in ms} from the daemon, or null to stop. Returns what it rewrote.
-    M.setMedia=function(d){var c=d&&d.f?{f:d.f,x:DN()+(+d.t||LEASE)}:null;try{c?sessionStorage.setItem(MK,JSON.stringify(c)):sessionStorage.removeItem(MK)}catch(e){}
+    // A document must not resurrect settings from an origin visited before "emulate off".
+    try{sessionStorage.removeItem(MK)}catch(e){}
+    addEventListener('pagehide',function(){if(M.E)mset(null)});
+    var mediaTimer;
+    M.setMedia=function(d){
+      clearTimeout(mediaTimer);
+      var c=d&&d.f?{f:d.f,x:DN()+(+d.t||LEASE)}:null;
+      if(c)mediaTimer=setTimeout(function(){mset(null)},+d.t||LEASE);
       var n=mset(c);return{r:n.r,s:n.s,on:!!M.E}};
     function hdrs(h,list){list.forEach(function(x){x[1]===''?h.delete(x[0]):h.set(x[0],x[1])});return h}
     // A CSS selector that finds e alone: test hooks and stable ids first, then a short path.
@@ -198,17 +202,35 @@ enum PageAgent {
           push(M.net,id+' '+m+' '+r.status+' '+u+' '+Math.round(performance.now()-t)+'ms'+tag);
           try{var ct=r.headers.get('content-type');if(TXT.test(ct||''))keepHead(id,ct,r)}catch(e){}return r},
           function(e){try{push(M.net,id+' '+m+' ERR '+u+' '+cut(e,200))}catch(x){push(M.net,id+' '+m+' ERR '+u)}throw e})};
+      var pendingXHR=new WeakMap(),xa=XMLHttpRequest.prototype.abort;
+      function cancelSend(x){var p=pendingXHR.get(x);if(!p)return false;
+        clearTimeout(p.timer);pendingXHR.delete(x);x.removeEventListener('loadend',p.end);return true}
+      XMLHttpRequest.prototype.abort=function(){
+        var delayed=cancelSend(this),r=xa.apply(this,arguments);
+        if(delayed){this.dispatchEvent(new ProgressEvent('abort'));this.dispatchEvent(new ProgressEvent('loadend'))}
+        return r};
       var xo=XMLHttpRequest.prototype.open,xs=XMLHttpRequest.prototype.send,xh=XMLHttpRequest.prototype.setRequestHeader;
       XMLHttpRequest.prototype.setRequestHeader=function(k,v){try{(this.__h||(this.__h=[])).length<20&&this.__h.push([String(k),String(v)])}catch(e){}return xh.apply(this,arguments)};
-      XMLHttpRequest.prototype.open=function(m,u){this.__q=[m,cut(u,2000)];var rt=route(u),a=[].slice.call(arguments);this.__rt=rt;this.__lag=a[2]===false?0:lag(u);
+      XMLHttpRequest.prototype.open=function(m,u){cancelSend(this);this.__h=[];this.__q=[m,cut(u,2000)];var rt=route(u),a=[].slice.call(arguments);this.__rt=rt;this.__lag=a[2]===false?0:lag(u);
         if(rt){var to=dest(rt);if(to)a[1]=to}return xo.apply(this,a)};
-      XMLHttpRequest.prototype.send=function(){var x=this,t=performance.now(),id='n'+(++M.nn),rt=x.__rt;
+      XMLHttpRequest.prototype.send=function(){
+        if(pendingXHR.has(this))throw new DOMException('Request already sent','InvalidStateError');
+        if(this.readyState!==1)return xs.apply(this,arguments);
+        var x=this,t=performance.now(),id='n'+(++M.nn),rt=x.__rt;
         if(rt&&rt.r.k==='block'){push(M.net,id+' '+x.__q[0]+' ERR '+x.__q[1]+' 0ms (blocked)');setTimeout(function(){['error','loadend'].forEach(function(e){x.dispatchEvent(new ProgressEvent(e))})},0);return}
         if(rt&&rt.r.hq)rt.r.hq.forEach(function(h){if(h[1]!=='')try{x.setRequestHeader(h[0],h[1])}catch(e){}});
         var q=x.__q;try{hput(id,'q',hlist(x.__h||[]));hput(id,'qb',bhead(arguments[0]))}catch(e){}
-        x.addEventListener('loadend',function(){if(!q)return;try{hput(id,'s',(x.getAllResponseHeaders()||'').trim().split(/\r?\n/).filter(Boolean).slice(0,20).map(function(l){var i=l.indexOf(':');return hl(l.slice(0,i).trim(),l.slice(i+1).trim())}))}catch(e){}
-          try{push(M.net,id+' '+q[0]+' '+(x.status||'ERR')+' '+q[1]+' '+Math.round(performance.now()-t)+'ms'+(rt?' (mocked)':''));var ct=x.getResponseHeader('content-type');if((x.responseType===''||x.responseType==='text')&&TXT.test(ct||''))keep(id,ct,x.responseText)}catch(e){}},{once:true});
-        var A=arguments;if(x.__lag>0){setTimeout(function(){try{xs.apply(x,A)}catch(e){}},x.__lag);return}return xs.apply(this,A)};
+        var end=function(){if(!q)return;try{hput(id,'s',(x.getAllResponseHeaders()||'').trim().split(/\r?\n/).filter(Boolean).slice(0,20).map(function(l){var i=l.indexOf(':');return hl(l.slice(0,i).trim(),l.slice(i+1).trim())}))}catch(e){}
+          try{push(M.net,id+' '+q[0]+' '+(x.status||'ERR')+' '+q[1]+' '+Math.round(performance.now()-t)+'ms'+(rt?' (mocked)':x.__lag?' (slowed)':''));var ct=x.getResponseHeader('content-type');if((x.responseType===''||x.responseType==='text')&&TXT.test(ct||''))keep(id,ct,x.responseText)}catch(e){}};
+        x.addEventListener('loadend',end,{once:true});
+        var A=arguments;if(x.__lag>0){
+          var p={end:end};pendingXHR.set(x,p);
+          p.timer=setTimeout(function(){
+            if(pendingXHR.get(x)!==p)return;
+            pendingXHR.delete(x);
+            try{xs.apply(x,A)}catch(e){x.dispatchEvent(new ProgressEvent('error'));x.dispatchEvent(new ProgressEvent('loadend'))}
+          },x.__lag);return}
+        return xs.apply(this,A)};
       return true}
     var STATIC=/^(img|css|link|script|font|video|audio|image|icon|stylesheet|media)$/;
     function logs(a){hookCon();var net=a.kind==='network'||!!a.id,fresh=!net&&M.late,kind=net?'net':'con',arr=net?M.net:M.con,note='';if(fresh)M.late=0;
@@ -705,6 +727,7 @@ enum PageAgent {
       if(!t&&(!el||el===document.body))throw new Error('nothing is focused; pass a ref');
       var inp=el.tagName==='INPUT'||el.tagName==='TEXTAREA';
       if(!inp&&!el.isContentEditable)throw new Error(desc(el)+' is not editable');
+      if(inp&&(el.readOnly||el.matches(':disabled')))throw new Error('field is readonly or disabled');
       foc(el);
       if(fill){if(inp)el.select();else getSelection().selectAllChildren(el)}
       else if(inp)try{el.setSelectionRange(el.value.length,el.value.length)}catch(e){}
@@ -714,8 +737,10 @@ enum PageAgent {
       // typing would, so key handlers (suggestions, masks) run; a key the page cancels is not typed.
       if(keys)held=typeKeys(el,text);
       else{try{ok=text?document.execCommand('insertText',false,text):(fill?document.execCommand('delete'):true)}catch(e){}
-        if(inp){var want=fill?text:before+text;if(!ok||el.value!==want&&el.value===before)setv(el,want)}
+        if(inp){if(fill&&(!ok||el.value!==text&&el.value===before))setv(el,text)}
         else if(!ok)el.textContent=(fill?'':el.textContent)+text}
+      if(!fill&&inp&&text&&!held&&el.value===before)throw new Error('the field rejected the input');
+      if(!fill&&inp&&a.submit&&el.value!==before+text)throw new Error('input changed or was rejected; not submitted');
       return(fill?'filled ':'typed into ')+desc(el)+(inp?state(el):' ='+JSON.stringify(clip(el.innerText,60)))+
         (held?' ('+held+' key'+(held>1?'s':'')+' cancelled by the page)':'')+(!fill&&text.length>500?' (over 500 chars: typed at once, no key events)':'')}
     function typeKeys(el,text){var held=0;
@@ -786,9 +811,6 @@ enum PageAgent {
       if(mod||i.altKey){if(!/^Arrow/.test(k))return''}
       if(inp&&/^Arrow(Up|Down)$/.test(k))return'';
       if(k==='Backspace'||k==='Delete'){try{ok=document.execCommand(k==='Backspace'?'delete':'forwardDelete')}catch(e){}
-        if(inp&&el.value===before){var s=el.selectionStart,e=el.selectionEnd;if(s==null)s=e=el.value.length;
-          if(s===e){if(k==='Backspace')s=Math.max(0,s-1);else e=Math.min(el.value.length,e+1)}
-          if(s!==e){setv(el,el.value.slice(0,s)+el.value.slice(e));try{el.setSelectionRange(s,s)}catch(x){}}}
         return val()}
       if(/^(Arrow(Left|Right|Up|Down)|Home|End)$/.test(k)){var back=/Left|Up|Home/.test(k),line=k==='Home'||k==='End'||i.metaKey,vert=/Up|Down/.test(k);
         if(!inp){try{g.modify(sh?'extend':'move',back?'backward':'forward',vert?(i.metaKey?'documentboundary':'line'):line?'lineboundary':i.altKey?'word':'character')}catch(e){}return sh?seltext():''}
@@ -798,9 +820,8 @@ enum PageAgent {
         try{if(sh)el.setSelectionRange(Math.min(an,f),Math.max(an,f),f<an?'backward':'forward');else el.setSelectionRange(f,f)}catch(x){}
         return' (caret '+el.selectionStart+(el.selectionEnd!==el.selectionStart?'-'+el.selectionEnd:'')+'/'+L+')'}
       if(k==='Enter'){if(el.tagName==='INPUT')return'';try{ok=document.execCommand(inp?'insertText':'insertParagraph',false,'\n')}catch(e){}
-        if(inp&&!ok)setv(el,el.value+'\n');return val()}
+        return val()}
       if(Array.from(k).length===1){try{ok=document.execCommand('insertText',false,k)}catch(e){}
-        if(inp&&el.value===before){var s=el.selectionStart==null?el.value.length:el.selectionStart,e=el.selectionEnd==null?s:el.selectionEnd;setv(el,el.value.slice(0,s)+k+el.value.slice(e));try{el.setSelectionRange(s+k.length,s+k.length)}catch(x){}}
         return val()}
       return''}
     function pick(a){var el=need(a).el,want=String(a.text==null?'':a.text);
@@ -885,7 +906,7 @@ enum PageAgent {
     // A link the browser saves rather than shows (download attribute).
     function dlOf(el){var a=el&&el.closest&&el.closest('a[href][download],area[href][download]');return!!a&&!/^(javascript|mailto|tel):/i.test(a.href)}
     function popOf(el){var a=el&&el.closest&&el.closest('a[href],area[href]');if(!a)return'';var t=(a.getAttribute('target')||'').toLowerCase();
-      if(!t||t==='_self'||t==='_top'||t==='_parent'||/^(javascript|mailto|tel):/i.test(a.href))return'';return a.href}
+      if(!t||t==='_self'||t==='_top'||t==='_parent'||!/^https?:/i.test(a.href))return'';return a.href}
     // The page's window and the extension's isolated window are distinct. Install
     // these guards in the page world. A watchdog releases them if the daemon exits.
     function guardWindow(token){
@@ -937,43 +958,58 @@ enum PageAgent {
       return result};
     // AXDOMIdentifier is meaningful only within one top-level document. Match a
     // unique native control and confirm the trusted event on that same node.
+    S.axTokens=true;
+    function axUntag(token){
+      var p=S.axTmp;if(!p||p.token!==token)return;
+      S.axTmp=null;clearTimeout(p.timer);
+      if(p.el.id===p.id)p.el.removeAttribute('id')}
     function ax(a){
+      if(!a.token)throw new Error('AX action needs a token');
+      try{return axAction(a)}catch(e){axUntag(a.token);throw e}}
+    function axAction(a){
       if(a.op==='axEnd'){
-        if(!S.axEnd){if(a.cancel){axUntag();return true}throw new Error('AX action could not be verified; do not repeat automatically')}
+        if(!S.axEnd||S.axToken!==a.token){if(a.cancel){axUntag(a.token);return true}throw new Error('AX action could not be verified; do not repeat automatically')}
         return S.axEnd(a)}
       if(document.hasFocus())throw new Error('--ax needs a selected tab in an inactive Safari window');
       var t=need(a),el=t.el,fill=a.action==='fill',role='';
-      // Accessibility finds the control by its HTML id. One without an id gets a temporary one for
-      // this action (removed at axEnd, or after 5 s); an id the page set must be unique, never changed.
-      if(a.op==='axInfo'&&!el.id&&!el.hasAttribute('id')){axUntag();el.id='__smcp_ax'+(++S.axN);S.axTmp=el;var me=el;setTimeout(function(){if(S.axTmp===me&&!S.axEnd)axUntag()},5000)}
-      if(!el.id||document.querySelectorAll('#'+CSS.escape(el.id)).length!==1||el.getRootNode()!==document||
-         el.matches(':disabled')||!inside(el,deep(t.x,t.y))){if(S.axTmp===el)axUntag();throw new Error('--ax needs a visible, enabled control (its HTML id, if any, unique)')}
+      if(el.getRootNode()!==document||el.matches(':disabled')||!inside(el,deep(t.x,t.y)))
+        throw new Error('--ax needs a visible, enabled control');
       if(fill&&el.tagName==='INPUT'&&el.type==='text'&&!el.readOnly&&!secret(el))role='AXTextField';
       if(!fill&&el.tagName==='BUTTON'&&(!el.form||el.type==='button')&&!el.closest('a[href]'))role='AXButton';
       if(!fill&&el.tagName==='INPUT'&&el.type==='checkbox')role='AXCheckBox';
       if(!role)throw new Error('--ax supports plain buttons, checkboxes and plain text fields');
+      if(a.op==='axInfo'){
+        if(S.axEnd||S.axTmp)throw new Error('AX action busy');
+        if(!el.hasAttribute('id')){
+          var id='__smcp_ax'+a.token;if(document.getElementById(id))throw new Error('AX id collision');
+          S.axTmp={el:el,id:id,token:a.token,timer:setTimeout(function(){if(S.axToken!==a.token)axUntag(a.token)},5000)};
+          el.id=id}}
+      if(!el.id||document.querySelectorAll('#'+CSS.escape(el.id)).length!==1||!inside(el,deep(t.x,t.y)))
+        throw new Error('--ax needs a visible control with a unique, nonempty id');
       if(a.op==='axStart'){
+        if(S.axTmp&&S.axTmp.token!==a.token)throw new Error('AX target changed');
         if(S.axEnd||el.id!==a.dom||role!==a.role||ref(el)!==a.node)throw new Error('AX target changed or busy');
         var release=backgroundGuard(),hit=false,kind=fill?'input':'click';
         function observe(e){if(e.isTrusted&&e.composedPath().includes(el))hit=true}
         window.addEventListener(kind,observe,true);
-        var timer=setTimeout(function(){if(S.axEnd)S.axEnd({cancel:true})},4500);
+        S.axToken=a.token;var timer=setTimeout(function(){if(S.axEnd&&S.axToken===a.token)S.axEnd({cancel:true})},4500);
         S.axEnd=function(q){
-          clearTimeout(timer);S.axEnd=null;window.removeEventListener(kind,observe,true);axUntag();
+          clearTimeout(timer);S.axEnd=null;S.axToken=null;window.removeEventListener(kind,observe,true);axUntag(a.token);
           var blocked=release();if(q.cancel)return;
           checkGuard(blocked);
           if(fill?el.value!==q.text:!hit)throw new Error('AX action could not be verified; do not repeat automatically');
           return (fill?'filled ':'clicked ')+desc(el)+' (Accessibility)'};return true}
       return {dom:el.id,role:role,node:ref(el)}}
-    S.axN=0;S.axTmp=null;
-    function axUntag(){var e=S.axTmp;S.axTmp=null;if(e&&e.id.indexOf('__smcp_ax')===0)e.removeAttribute('id')}
-    function act(a){S.note='';if(a.text!=null&&(a.action==='dialog'||a.action==='click'))a.text=String(a.text).replace(/^answer\s*[:=]?\s*/i,'');var r=a.background?S.background(a):act1(a);return r+S.note}
+    function act(a){S.note='';if(a.text!=null&&(a.action==='dialog'||a.action==='click'||a.action==='dblclick'))a.text=String(a.text).replace(/^answer\s*[:=]?\s*/i,'');var r=a.background?S.background(a):act1(a);return r+S.note}
     function act1(a){var t;S.fx=1;S.f0=null;S.slider=false;
       if(a.action==='click'||a.action==='dblclick'||a.action==='key'||a.action==='hover'||a.submit){watch(a.action==='key'||a.submit?null:document.activeElement);S.t0=new Set(lines());S.n0=null;try{S.n0=mcall('ncount')}catch(e){}S.pop='';try{mcall('popTake')}catch(e){}}
       if(/^(click|dblclick|rclick|drag|key|hover|fill|check|select|type)$/.test(a.action)){fsnap(a);S.q0=null;try{S.q0=mcall('nn0')}catch(e){}}
       switch(a.action){
         case'click':t=need(a);if(a.text!=null)try{mcall('policy',[String(a.text)])}catch(e){}if(/^(INPUT|TEXTAREA|SELECT)$/.test(t.to.tagName)||t.to.isContentEditable)S.fx=1;if(S.hv)hov(t.to);var go=press(t);S.pop=go?popOf(t.to):'';S.dl=go&&dlOf(t.to);return'clicked '+desc(t.el);
-        case'dblclick':t=need(a);if(S.hv)hov(t.to);press(t);press(t,{detail:2});mev(t.to,'dblclick',t.x,t.y,{detail:2});return'double-clicked '+desc(t.el);
+        case'dblclick':t=need(a);if(S.hv)hov(t.to);
+          if(a.text!=null)mcall('policy',[String(a.text)]);
+          try{press(t);press(t,{detail:2});mev(t.to,'dblclick',t.x,t.y,{detail:2});return'double-clicked '+desc(t.el)}
+          finally{if(a.text!=null)mcall('policy',[null])}
         case'drag':t=need(a);var dst=a.to_sel?document.querySelector(a.to_sel):get(a.to);if(!dst)throw new Error('no element matches '+a.to_sel);var dr=dst.getBoundingClientRect(),dx=dr.left+dr.width/2,dy=dr.top+dr.height/2,dh=deep(dx,dy),dto=dh&&inside(dst,dh)?dh:dst;
           // Pointer libraries (sortable lists, sliders) follow the mouse; HTML5 drag and drop needs drag events.
           mev(t.to,'pointerdown',t.x,t.y);mev(t.to,'mousedown',t.x,t.y);

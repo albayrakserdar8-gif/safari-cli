@@ -2,6 +2,8 @@
 
 [Türkçe](README.tr.md)
 
+> **Status (December 2026):** I now use Brave, so development continues in **brave-cli**, a fork of this project that drives Brave. safari-cli still works as described here but is no longer actively developed.
+
 A `safari` command that lets coding agents (Claude Code, opencode, anything with a shell) drive your real Safari, with your logged-in sessions. One Swift binary, no dependencies. Forked from [safari-mcp](https://github.com/sadopc/safari-mcp): same engine, a CLI and a skill instead of an MCP server.
 
 It talks to Safari through the **Safari CLI Bridge** extension, which is required: it reaches every tab and frame, and can intercept network traffic.
@@ -80,7 +82,7 @@ Safari does not let extensions into `file://` pages, so safari refuses them; ser
 | Permission | Used for | Needed |
 |---|---|---|
 | Safari extension, on every website | Everything | Required |
-| Screen Recording | `shot` of a tab that is not on screen | Only then |
+| Screen Recording | `video start` and `shot` when window capture is needed | For these captures |
 | Accessibility | `--os`, `--background --ax`, native dialogs, opening a private window | Optional |
 
 These go to the app that runs the agent (your terminal). Automation and "Allow JavaScript from Apple Events" are no longer used.
@@ -99,7 +101,7 @@ Just ask the agent:
 
 | Command | What it does |
 |---|---|
-| `tabs`, `open URL [--private\|--window]`, `T show`, `T close`, `close --agents` | List, open (in the background, or in a window of its own), show, close tabs; `--agents` closes every agent tab not on screen |
+| `tabs`, `open URL [--private] [--window]`, `[T] show`, `T close`, `close --agents` | List, open (in the background, or in a window of its own), show, close tabs; `--agents` closes every agent tab not on screen |
 | `T go URL\|back\|forward\|reload [--delay S]` | Load and wait |
 | `T read`, `T text`, `T links` | Controls with refs, page as markdown, links; `-q` to search (`-q '/regex/i'` too), `--diff` for changes only |
 | `T table [--rows CSS] [--json]` | A table or list of cards as TSV/JSON, with each row's link and `data-id`; without `--rows` it finds repeated cards itself |
@@ -116,7 +118,7 @@ Just ask the agent:
 | `T check R`, `T uncheck R` | Set a checkbox or radio; safe to repeat |
 | `T pdf` | The page as a paged PDF, rendered from a snapshot of its DOM in the background |
 | `T record`, `T record --stop [--as playwright]` | Record what you do in a tab, printed as `safari` commands to replay, or as a Playwright test |
-| `[T] video start [-o FILE.mp4]`, `video stop` | Record the tab's window as HEVC video (the window must be on this desktop) |
+| `[T] video start [-o FILE.mp4]`, `video stop` | Record the window on this desktop as HEVC. Switching tabs changes the recording. Existing files are replaced only after validation. |
 | `[T] network offline\|online`, `network slow MS\|fast` | The tab's fetch/XHR fail (and `navigator.onLine` is false), or wait MS before they go |
 | `[T] emulate dark\|light reduced-motion print`, `emulate off` | Fake media features for the tab: `@media` rules and `matchMedia` (cross-origin stylesheets keep the real values) |
 | `T logs` | Console and network logs, with response bodies by `--id` |
@@ -220,7 +222,7 @@ This was tested on one Mac (macOS 27), not across a wide range of sites.
 - XHR routes do not delete request headers or override response headers.
 - Agents share one daemon, so they must put the tab id first (or set `SAFARI_TAB`) once more than one new tab is open.
 - A plain `route` covers only the tab's own fetch/XHR, intercepted in the page (mocked ones never reach the network; Workers, `sendBeacon` and `EventSource` are not covered). Scripts, styles, images, frames and pages need `--global`: Safari's network rules ignore their tab filter, and its request events do not reliably say which tab asked, so they apply to every tab, the user's too, until `unroute`, the routing tab closes or the daemon stops. Plain routes end with the daemon too (`safari stop`, a restart for a new build, 30 min without commands): it clears them on exit, a page that stops hearing from it drops them within 37 min, and the next safari call to the tab drops any it no longer stands behind. With `--global`, Safari changes only standard header names (not custom `X-` ones), its regex engine lacks `|`, `{n}` and lookahead, a `--block` beats an overlapping mock, and a `--doc` page has the mock's origin (`127.0.0.1`), without site cookies. Workers, service workers and WebSocket messages are not mocked; a mocked fetch's `response.url` is the local mock address.
-- `logs` keeps the first 4000 characters of text and JSON response bodies; streamed responses (`text/event-stream`, NDJSON) keep none. Console objects are shown as a short preview (3 levels, 10 keys or items), not full JSON. Console messages from before safari's first command on a page are not captured (after `Extension/build.sh`): untouched pages keep Safari's own console and true source locations. A touched tab keeps the hook across same-site loads, and there Web Inspector attributes console lines to `main.js`.
+- `logs` keeps the first 4000 characters of text and JSON response bodies; streamed responses (`text/event-stream`, NDJSON) keep none. Console objects are shown as a short preview (3 levels, 10 keys or items), not full JSON. Agent tabs start console capture at page commit and can miss early inline messages. Other tabs start on first use and retain native console locations until then. A touched tab keeps the hook across same-site loads, and there Web Inspector attributes console lines to `main.js`.
 - `record` covers one site in one tab, and does not record rich-text editors or password values.
 - `shot --full` scrolls the page itself; pages that scroll an inner box show only their first screen.
 - `pdf` lays out a snapshot of the page again with JavaScript off: images that need the user's login, content drawn by scripts after load and cross-origin canvases may be missing.
@@ -228,7 +230,7 @@ This was tested on one Mac (macOS 27), not across a wide range of sites.
 - Safari web apps (Add to Dock) are not driven. Each runs its own copy of the extension, which safari leaves alone; `safari status` counts them as ignored.
 - Data: URLs (sleeping tabs of extensions like Tab Sleeper) are hidden from extensions, so `tabs` lists them blank.
 - Bot checks and block pages are recognised by their titles and markup; others pass unnoticed. Pacing and the hold after a block page cover `go`, `open` and `crawl`, not clicks that load a page; the hold lasts only as long as the daemon. safari does not get around blocks; when a site blocks the browser, the user decides what happens next.
-- `main.js` (console and network hooks, dialog overrides, the recorder, route copies) runs on every page you visit, not only pages safari works in. What it keeps is bounded (previews, 4000-char bodies), and dialogs and routes act only in tabs safari has touched.
+- `main.js` (console and network hooks, dialog overrides, the recorder, route copies, attachShadow wrapping and media emulation support) runs on every page you visit, not only pages safari works in. What it keeps is bounded (previews, 4000-char bodies), and dialogs and routes act only in tabs safari has touched.
 - A plain route's page copy outlives a daemon that crashed or was killed: until its lease ends (at most 37 min) or the next safari call to the tab, fetch/XHR that a mock matches still carry its `__smcp_m=…` marker, and with the redirect rule gone they reach the real site with it.
 - `text` mode trims link text and data-table cells (200 chars, 60 rows); complex tables may lose layout. Tables used for page layout are read as text.
 - Reading response bodies of every request would need Safari's Web Inspector protocol, which only Apple-signed apps may use with your own Safari. Apple's `safaridriver --mcp` offers it in a separate, clean session without your tabs or cookies.

@@ -2,6 +2,8 @@
 
 [English](README.md)
 
+> **Durum (Aralık 2026):** Artık Brave kullanıyorum; geliştirme, bu projenin Brave'i süren çatalı **brave-cli** ile devam ediyor. safari-cli burada anlatıldığı gibi çalışmaya devam ediyor ama artık aktif olarak geliştirilmiyor.
+
 Kod ajanlarının (Claude Code, opencode, kabuğu olan herhangi bir ajan) senin açık Safari'ni, açık oturumlarınla kullanmasını sağlayan bir `safari` komutu. Tek bir Swift ikili dosyası, bağımlılığı yok. [safari-mcp](https://github.com/sadopc/safari-mcp)'den çatallandı: aynı motor, MCP sunucusu yerine bir CLI ve bir skill.
 
 Safari ile zorunlu **Safari CLI Bridge** eklentisi üzerinden konuşur: eklenti her sekmeye ve çerçeveye ulaşır, ağ trafiğine de müdahale edebilir.
@@ -82,7 +84,7 @@ Safari eklentileri `file://` sayfalarına sokmaz, bu yüzden safari onları redd
 | İzin | Ne için | Gerekli mi |
 |---|---|---|
 | Safari eklentisi, her web sitesinde | Her şey | Gerekli |
-| Ekran Kaydı | Ekranda olmayan sekmenin `shot`'ı | Yalnızca o zaman |
+| Ekran Kaydı | `video start` ve pencere yakalama gerektiren `shot` işlemleri | Bu işlemler için |
 | Erişilebilirlik | `--os`, `--background --ax`, yerel iletişim kutuları, gizli pencere açma | İsteğe bağlı |
 
 Bu izinler ajanı çalıştıran uygulamaya (terminaline) verilir. Otomasyon ve "Allow JavaScript from Apple Events" artık kullanılmaz.
@@ -101,7 +103,7 @@ Ajana doğrudan söylemen yeterli:
 
 | Komut | İş |
 |---|---|
-| `tabs`, `open URL [--private\|--window]`, `T show`, `T close`, `close --agents` | Sekmeleri listeler, (arka planda ya da kendi penceresinde) açar, gösterir, kapatır; `--agents` ekranda olmayan bütün ajan sekmelerini kapatır |
+| `tabs`, `open URL [--private] [--window]`, `[T] show`, `T close`, `close --agents` | Sekmeleri listeler, (arka planda ya da kendi penceresinde) açar, gösterir, kapatır; `--agents` ekranda olmayan bütün ajan sekmelerini kapatır |
 | `T go URL\|back\|forward\|reload [--delay S]` | Yükler ve bekler |
 | `T read`, `T text`, `T links` | Ref'li öğeler, markdown olarak sayfa, bağlantılar; `-q` ile arama (`-q '/regex/i'` de olur), `--diff` ile yalnızca değişen |
 | `T table [--rows CSS] [--json]` | Bir tabloyu ya da kart listesini TSV/JSON olarak verir; her satırın bağlantısı ve `data-id`'si de eklenir; `--rows` verilmezse tekrar eden kartları kendisi bulur |
@@ -118,7 +120,7 @@ Ajana doğrudan söylemen yeterli:
 | `T check R`, `T uncheck R` | Onay kutusunu ya da radyo düğmesini ayarlar; tekrar çalıştırmak güvenlidir |
 | `T pdf` | Sayfayı, DOM'unun anlık kopyasından arka planda üretilen sayfalı bir PDF olarak kaydeder |
 | `T record`, `T record --stop [--as playwright]` | Bir sekmede yaptıklarını kaydeder, tekrar oynatılacak `safari` komutları ya da bir Playwright testi olarak yazar |
-| `[T] video start [-o FILE.mp4]`, `video stop` | Sekmenin penceresini HEVC video olarak kaydeder (pencere bu masaüstünde olmalı) |
+| `[T] video start [-o FILE.mp4]`, `video stop` | Bu masaüstündeki pencereyi HEVC olarak kaydeder. Sekme değişirse yeni içerik de kayda girer. Mevcut dosya yalnızca doğrulama sonrası değiştirilir. |
 | `[T] network offline\|online`, `network slow MS\|fast` | Sekmenin fetch/XHR istekleri başarısız olur (`navigator.onLine` false), ya da gönderilmeden önce MS bekler |
 | `[T] emulate dark\|light reduced-motion print`, `emulate off` | Sekme için medya özelliklerini taklit eder: `@media` kuralları ve `matchMedia` (cross-origin stylesheet'ler gerçek değerde kalır) |
 | `T logs` | Konsol ve ağ kayıtları; `--id` ile yanıt gövdesi |
@@ -224,7 +226,7 @@ Sınama tek bir Mac'te (macOS 27) yapıldı, geniş bir site yelpazesinde denenm
 - XHR route'ları istek başlığı silmez ve yanıt başlıklarını değiştirmez.
 - Ajanlar tek bir daemon'u paylaşır; birden fazla yeni sekme açıkken sekme kimliğini başa yazmalı (ya da `SAFARI_TAB` kullanmalı).
 - Düz `route` yalnızca sekmenin kendi fetch/XHR isteklerini sayfanın içinde yakalar (taklit edilenler ağa hiç çıkmaz; Worker, `sendBeacon` ve `EventSource` kapsanmaz). Betikler, stiller, görseller, çerçeveler ve sayfalar `--global` ister: Safari'nin ağ kuralları sekme süzgecini yok sayar ve istek olayları hangi sekmenin istediğini güvenilir biçimde söylemez; bu yüzden kurallar `unroute`'a, yönlendiren sekme kapanana ya da daemon durana kadar kullanıcınınkiler dahil bütün sekmelerde geçerlidir. Düz route'lar da daemon ile biter (`safari stop`, yeni derleme için yeniden başlatma, 30 dakika komutsuz kalma): daemon çıkarken onları temizler, ondan haber alamayan sayfa en geç 37 dakikada bırakır ve sekmeye yapılan bir sonraki safari çağrısı artık arkasında durulmayanları hemen kaldırır. `--global` ile Safari yalnızca standart başlık adlarını değiştirir (özel `X-` adlarını değil), regex motorunda `|`, `{n}` ve lookahead yoktur, `--block` çakışan bir taklitten üstündür ve `--doc` sayfasının kökeni taklidinkidir (`127.0.0.1`), sitenin çerezleri yoktur. Worker, service worker ve WebSocket mesajları taklit edilmez; taklit edilen fetch'in `response.url`'i yerel taklit adresidir.
-- `logs`, metin ve JSON yanıt gövdelerinin ilk 4000 karakterini tutar; akış yanıtlarında (`text/event-stream`, NDJSON) hiçbiri tutulmaz. Konsol nesneleri tam JSON olarak değil, kısa bir önizleme olarak gösterilir (3 düzey, 10 anahtar ya da öğe). safari'nin bir sayfadaki ilk komutundan önceki konsol iletileri yakalanmaz (`Extension/build.sh` sonrasında): dokunulmamış sayfalar Safari'nin kendi konsolunu ve gerçek kaynak konumlarını korur. Dokunulan sekme kancayı aynı sitedeki yüklemelerde de korur ve orada Web Inspector konsol satırlarını `main.js`'e bağlar.
+- `logs`, metin ve JSON yanıt gövdelerinin ilk 4000 karakterini tutar; akış yanıtlarında (`text/event-stream`, NDJSON) hiçbiri tutulmaz. Konsol nesneleri tam JSON olarak değil, kısa bir önizleme olarak gösterilir (3 düzey, 10 anahtar ya da öğe). Ajan sekmelerinde konsol kaydı sayfa yüklenmeye başladığında devreye girer. İlk betiklerin iletileri kaçabilir. Diğer sekmelerde kayıt ilk kullanımla başlar. Dokunulan sekme kancayı aynı sitedeki yüklemelerde de korur ve orada Web Inspector konsol satırlarını `main.js`'e bağlar.
 - `record` tek sekmede tek siteyi kapsar; zengin metin editörlerini ve parola değerlerini kaydetmez.
 - `shot --full` sayfanın kendisini kaydırır; içteki bir kutuyu kaydıran sayfalarda yalnızca ilk ekran çıkar.
 - `pdf`, sayfanın anlık kopyasını JavaScript kapalıyken yeniden dizer: kullanıcının girişini isteyen görseller, yüklemeden sonra betiklerin çizdiği içerik ve başka kaynaklı canvas'lar eksik çıkabilir.
@@ -232,7 +234,7 @@ Sınama tek bir Mac'te (macOS 27) yapıldı, geniş bir site yelpazesinde denenm
 - Safari web uygulamaları (Dock'a Ekle) sürülmez. Her biri eklentinin kendi kopyasını çalıştırır, safari bu kopyaları kullanmaz; `safari status` onları yok sayılan olarak sayar.
 - Data: adresleri (Tab Sleeper gibi eklentilerin uyuyan sekmeleri) eklentilerden gizlenir, bu yüzden `tabs` onları boş listeler.
 - Bot doğrulamaları ve engel sayfaları başlık ve işaretlemeleriyle tanınır; başkaları fark edilmeden geçer. Hız sınırı ve engel sayfasından sonraki bekletme `go`, `open` ve `crawl` için geçerlidir, sayfa yükleyen tıklamalar için değil; bekletme yalnızca daemon çalıştığı sürece sürer. safari engelleri aşmaz; bir site tarayıcıyı engellediğinde ne yapılacağına kullanıcı karar verir.
-- `main.js` (konsol ve ağ kancaları, iletişim kutusu yerine geçenler, kaydedici, route kopyaları) yalnızca safari'nin çalıştığı sayfalarda değil, gezdiğin her sayfada çalışır. Tuttuğu veri sınırlıdır (önizlemeler, 4000 karakterlik gövdeler); iletişim kutuları ve route'lar yalnızca safari'nin dokunduğu sekmelerde devreye girer.
+- `main.js` (konsol ve ağ kancaları, iletişim kutusu yerine geçenler, kaydedici, route kopyaları, attachShadow sarmalaması ve medya emülasyonu desteği) yalnızca safari'nin çalıştığı sayfalarda değil, gezdiğin her sayfada çalışır. Tuttuğu veri sınırlıdır (önizlemeler, 4000 karakterlik gövdeler); iletişim kutuları ve route'lar yalnızca safari'nin dokunduğu sekmelerde devreye girer.
 - Düz bir route'un sayfadaki kopyası, çöken ya da öldürülen bir daemon'dan sonra da yaşar: kirası bitene (en çok 37 dk) ya da sekmeye bir sonraki safari çağrısına kadar, bir taklidin eşleştiği fetch/XHR istekleri `__smcp_m=…` işaretini taşımaya devam eder ve yönlendirme kuralı kalktığı için bu işaretle gerçek siteye gider.
 - `text` kipi bağlantı metinlerini ve veri tablosu hücrelerini kırpar (200 karakter, 60 satır); karmaşık tablolarda düzen bozulabilir. Sayfa düzeni için kullanılan tablolar metin olarak okunur.
 - Her isteğin yanıt gövdesini okumak Safari'nin Web Inspector protokolünü gerektirir; kendi Safari'nde bunu yalnızca Apple imzalı uygulamalar kullanabilir. Apple'ın `safaridriver --mcp`'si bunu sekmelerini ve çerezlerini görmeyen ayrı, temiz bir oturumda sunar.

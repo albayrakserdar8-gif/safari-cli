@@ -114,6 +114,13 @@ async function tabAt(m) {
   return t;
 }
 
+function markAgent(port, id) {
+  if (id == null) return;
+  const s = agentTabs.get(port) || new Set();
+  s.add(id);
+  agentTabs.set(port, s);
+}
+
 const ops = {
   async tabs() {
     const wins = await browser.windows.getAll({ populate: true, windowTypes: ['normal'] });
@@ -153,7 +160,7 @@ const ops = {
   // A tab safari opens is its agent tab from its first load on (see agentTabs): the tab is
   // created blank, marked, and only then sent to the URL.
   async newtab(m, port) {
-    const mark = (id) => { if (id == null) return; const s = agentTabs.get(port) || new Set(); s.add(id); agentTabs.set(port, s); };
+    const mark = id => markAgent(port, id);
     if (m.w != null) {
       try {
         const t = await browser.tabs.create({ windowId: m.w, active: false });
@@ -169,10 +176,11 @@ const ops = {
   },
   // Safari may ignore incognito; open blank, check, and only then load the URL so a normal
   // window never sends the page the user's cookies.
-  async newpriv(m) {
+  async newpriv(m, port) {
     const w = await browser.windows.create({ incognito: true, focused: false });
     const t = w.tabs && w.tabs[0];
     if (!w.incognito || !t) { await browser.windows.remove(w.id).catch(() => {}); return { no: 1 }; }
+    markAgent(port, t.id);
     if (m.url) await browser.tabs.update(t.id, { url: m.url });
     return { tab: t.id, w: w.id };
   },
@@ -276,7 +284,13 @@ const ops = {
     const now = await browser.tabs.get(t.id);
     return { w: now.windowId, i: now.index + 1 };
   },
-  async resize(m) { await browser.windows.update(m.w, { width: m.width, height: m.height }); return { ok: 1 }; },
+  async resize(m, port) {
+    const tabs = await browser.tabs.query({ windowId: m.w });
+    if (tabs.length !== 1 || tabs[0].id !== m.x || !agentTabs.get(port)?.has(m.x))
+      throw new Error("Cannot resize a shared or unowned window.");
+    await browser.windows.update(m.w, { width: m.width, height: m.height });
+    return { ok: 1 };
+  },
   async shot(m) { return { ok: await browser.tabs.captureVisibleTab(m.w, { format: 'jpeg', quality: 85 }) }; },
 };
 

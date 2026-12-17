@@ -24,7 +24,7 @@ do {
     // `safari --parse …` prints what a command maps to without running it (tests).
     if argv.first == "--parse" {
         let (tool, args, out) = try CLI.parse(Array(argv.dropFirst()))
-        let d = try JSONSerialization.data(withJSONObject: ["tool": tool, "args": args, "out": out ?? NSNull()], options: [.sortedKeys, .withoutEscapingSlashes])
+        let d = try JSONSerialization.data(withJSONObject: ["tool": tool, "args": args, "out": (out as Any?) ?? NSNull()], options: [.sortedKeys, .withoutEscapingSlashes])
         Out.data(String(decoding: d, as: UTF8.self))
         Out.end(0)
     }

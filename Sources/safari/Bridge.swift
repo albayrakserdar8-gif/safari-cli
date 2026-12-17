@@ -174,7 +174,8 @@ final class Bridge {
                         self.conns.append(c)
                     }
                     self.send(c, ["auth": self.hmac("srv:" + theirs)])
-                } else if let id = m["id"] as? Int, let p = self.pending.removeValue(forKey: id) {
+                } else if let id = m["id"] as? Int, let p = self.pending[id], p.via === c {
+                    self.pending[id] = nil
                     p.box.value = m
                     p.sem.signal()
                 }

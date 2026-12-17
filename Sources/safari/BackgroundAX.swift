@@ -26,6 +26,7 @@ enum BackgroundAX {
                 return abs(rect.minX - bounds.minX) < 2 && abs(rect.minY - bounds.minY) < 2
                     && abs(rect.width - bounds.width) < 2 && abs(rect.height - bounds.height) < 2
             }
+            guard candidates.count <= 1 else { throw ToolError("--ax: ambiguous Safari window") }
             var queue = candidates.map { ($0, false) }
             var head = 0
             var matches: [AXUIElement] = []
@@ -61,7 +62,7 @@ enum BackgroundAX {
         }
         let el = try control(pid, bounds: bounds, url: url, dom: dom, role: role)
         func verify() throws {
-            guard !app.isActive, !Capture.isFront(wid),
+            guard Capture.onScreen(wid), Capture.window(wid)?.pid == pid, !app.isActive, !Capture.isFront(wid),
                   attr(el, "AXDOMIdentifier") as? String == dom,
                   attr(el, kAXEnabledAttribute) as? Bool == true else {
                 throw ToolError("--ax needs an enabled control in inactive Safari")

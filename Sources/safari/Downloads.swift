@@ -95,12 +95,23 @@ enum Downloads {
     }
 
     /// Exit status: 0; 1 when --wait ends on a failed download or nothing finished in time.
-    /// After an action that started a download: up to `timeout` s for the downloads of the last
-    /// 30 s to end. The finished files' paths (for --json), and one line for the result.
-    static func afterAction(timeout: TimeInterval = 5) -> (paths: [String], line: String) {
+    struct Snapshot {
+        let start: Date
+        let paths: Set<String>
+    }
+
+    static func snapshot() -> Snapshot {
+        let paths = Set(items(within: 60).map(\.path))
+        return Snapshot(start: Date(), paths: paths)
+    }
+
+    static func afterAction(_ prior: Snapshot, timeout: TimeInterval = 5) -> (paths: [String], line: String) {
         let deadline = Date().addingTimeInterval(timeout)
         while true {
-            let found = items(within: 30)
+            let found = items(within: max(30, -prior.start.timeIntervalSinceNow + 1)).filter {
+                $0.added >= prior.start && !prior.paths.contains($0.path)
+            }
+            if found.count > 1 { return ([], "multiple downloads detected; check safari downloads") }
             if !found.isEmpty && found.allSatisfy(\.done) || Date() > deadline {
                 let ok = found.filter { $0.finished && $0.failed == nil }
                 if found.isEmpty { return ([], "download started; `safari downloads --wait` shows when it ends") }

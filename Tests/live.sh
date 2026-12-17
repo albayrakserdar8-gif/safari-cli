@@ -22,7 +22,10 @@ cleanup() {
   [ -n "$RATE_RESET" ] && "$BIN" rate 127.0.0.1 off >/dev/null 2>&1
   "$BIN" rate 127.0.0.1 reset >/dev/null 2>&1   # a hold left by the block page checks
   [ -n "$SERVER" ] && kill "$SERVER" 2>/dev/null && wait "$SERVER" 2>/dev/null
-  rm -f "$HOME/Downloads/safari-live-dl".*   # files the download checks saved (their own names)
+  for ext in bin txt; do
+    local file="$HOME/Downloads/safari-live-dl.$ext"
+    if [ -f "$tmp/expect-$ext" ] && cmp -s "$DIR/safari-live-dl.$ext" "$file"; then rm "$file"; fi
+  done
   rm -rf "$tmp"
 }
 trap cleanup EXIT
@@ -293,6 +296,17 @@ is "click that changes text in place: · new text" "clicked $SEND button \"Send\
 s "$T" fill "$NAME" Yan
 s "$T" key Enter "$NAME"
 is "key Enter submits: · new text" 'key Enter · new text: "submitted Yan"'
+
+j 'let box=document.createElement("div");box.innerHTML="<input id=ml maxlength=3><input id=ro readonly><button id=dc>Double</button>";document.body.prepend(box);box.lastChild.ondblclick=function(){this.textContent=confirm("Sure?")};return true'
+s "$T" type --sel '#ml' abcdef
+j 'return document.querySelector("#ml").value'
+is "type respects maxlength" abc
+s "$T" type --sel '#ro' abc
+errs "type refuses readonly" 1 'readonly'
+s "$T" dblclick --sel '#dc' --answer accept
+j 'return document.querySelector("#dc").textContent'
+is "dblclick honors --answer" true
+j 'document.querySelector("#ml").parentNode.remove();return true'
 
 # --- frames (before any --answer on the top page)
 FF=$(ref textbox 'Frame field'); FC=$(ref button 'Frame confirm')
@@ -725,6 +739,9 @@ if [ -n "$POP" ]; then
   like "…listed as an agent tab, the visible tab unchanged" "^$POP \(agent\) " "!^$POP\*"
   s "$POP" close; [ "$RC" = 0 ] && forget "$POP"
 fi
+for ext in bin txt; do
+  [ -e "$HOME/Downloads/safari-live-dl.$ext" ] || touch "$tmp/expect-$ext"
+done
 s "$T" click "$(ref link 'Download attr')"
 like "a download link: the result names the saved file" "· downloaded: .*/safari-live-dl[^ ]*\.txt"
 s "$T" click "$(ref link 'Download bin')"
@@ -753,11 +770,23 @@ s "$T" network slow 600
 has "network slow says so" "slow: the page's fetch/XHR wait 600 ms"
 j 'var t=performance.now();await fetch("api/data.json");var x=new XMLHttpRequest();x.open("GET","api/data.json");await new Promise(function(r){x.onloadend=r;x.send()});return Math.round(performance.now()-t)>=1150'
 is "…fetch and XHR both wait" 'true'
+j 'return !!window.__smcpM.abortableXHR'
+if [ "$OUT" = true ]; then
+  j 'var x=new XMLHttpRequest(),loaded=false;x.open("GET","api/data.json?abort");x.onload=()=>loaded=true;x.send();x.abort();await new Promise(r=>setTimeout(r,800));return loaded'
+  is "aborted slow XHR never loads" false
+  holds "no HTTP request after abort" bash -c '! grep -q "GET /api/data.json?abort" "$1"' _ "$tmp/http.log"
+else
+  skip "XHR abort requires the rebuilt extension"
+fi
 s "$T" network offline
 j 'var k=await fetch("api/data.json").then(function(){return "ok"},function(e){return e.name});return k+" "+navigator.onLine'
 is "network offline: fetch fails, navigator.onLine false" 'TypeError false'
 s "$T" route --list
 has "route --list shows both" '* → slowed 600 ms (network slow)' '* → blocked (network offline)'
+s "$T" route '*' --block
+s "$T" unroute '*'
+s "$T" route --list
+has "unroute wildcard preserves network settings" 'network offline' 'network slow'
 s "$T" network online
 s "$T" network fast
 j 'var t=performance.now(),k=await fetch("api/data.json").then(function(r){return r.status});return k+" "+navigator.onLine+" "+(performance.now()-t<500)'
@@ -777,6 +806,37 @@ is "emulate: kept after a reload" '6340 true true'
 s "$T" emulate off
 j "$MQ"
 is "emulate off: the page's own media again" "$BEFORE"
+s "$T" emulate print
+s "$T" go "$LURL/media.html" --delay 0
+s "$T" emulate off
+s "$T" go "$URL/media.html" --delay 0
+j "$MQ"
+is "emulate off survives a return to an earlier origin" "$BEFORE"
+
+# Only stop the recording that this test actually started.
+if [ "${LIVE_VIDEO:-}" = 1 ] || [ "${LIVE_INTRUSIVE:-}" = 1 ]; then
+  s "$T" go "$URL/fixture.html" --delay 0
+  s "$T" show
+  s "$T" video start -o "$tmp/rec.mp4"
+  if [ "$RC" = 0 ]; then
+    has "video start" "recording $T → $tmp/rec.mp4"
+    s "$T" scroll 300; sleep 2
+    s "$T" video stop
+    like "video stop names the file" "^$(rx "$tmp/rec.mp4") .* HEVC\)$"
+    if command -v ffprobe >/dev/null; then
+      OUT=$(ffprobe -v error -select_streams v:0 -show_entries stream=codec_name,profile,codec_tag_string,pix_fmt -of csv=p=0 "$tmp/rec.mp4"); RC=$?
+      is "video: HEVC Main, hvc1, 8-bit" 'hevc,Main,hvc1,yuv420p'
+      if command -v ffmpeg >/dev/null; then
+        holds "video decodes at its own time base" ffmpeg -v error -xerror -i "$tmp/rec.mp4" -fps_mode passthrough -enc_time_base demux -f null -
+      fi
+      holds "video includes idle tail" awk -v t="$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$tmp/rec.mp4")" 'BEGIN {exit !(t >= 1.9)}'
+    fi
+  elif [[ "$ERR" == *"recording is still running"* ]]; then
+    skip "video: another recording is active"
+  else
+    bad "video start" "$(got)"
+  fi
+fi
 
 # --- intrusive: these bring Safari forward or switch the visible tab
 if [ "${LIVE_INTRUSIVE:-}" = 1 ]; then
@@ -784,15 +844,6 @@ if [ "${LIVE_INTRUSIVE:-}" = 1 ]; then
   s "$T" shot -o "$tmp/shot.jpg"
   has "shot -o FILE" "$tmp/shot.jpg"
   s "$T" show
-  s "$T" video start -o "$tmp/rec.mp4"
-  has "video start" "recording $T → $tmp/rec.mp4"
-  s "$T" scroll 300; sleep 1
-  s "$T" video stop
-  like "video stop names the file" "^$(rx "$tmp/rec.mp4") .* HEVC\)$"
-  if command -v ffprobe >/dev/null; then
-    OUT=$(ffprobe -v error -select_streams v:0 -show_entries stream=codec_name,profile,codec_tag_string,pix_fmt -of csv=p=0 "$tmp/rec.mp4"); RC=$?
-    is "video: HEVC Main, hvc1, 8-bit" 'hevc,Main,hvc1,yuv420p'
-  fi
   holds "shot: the file is a JPEG" test "$(od -An -tx1 -N3 "$tmp/shot.jpg" 2>/dev/null | tr -d ' \n')" = ffd8ff
   NAME=$(ref textbox Name)
   s "$T" fill "$NAME" ''

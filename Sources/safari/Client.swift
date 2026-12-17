@@ -30,13 +30,20 @@ enum Client {
         if tool != "table" { args["json"] = nil }
         do {
             let (waited, site) = try pace(tool, &args)
+            let snapshot = tool == "act" && (["click", "dblclick", "key"].contains(args["action"] as? String ?? "") || args["submit"] != nil)
+                ? Downloads.snapshot() : nil
             var r = try send(tool, args)
+            if tool == "video", r["ok"] as? Bool == true, let key = r["text"] as? String {
+                r["text"] = try Video.wait(key, starting: args["action"] as? String == "start")
+            }
             if waited >= 0.5, r["ok"] as? Bool == true, let t = r["text"] as? String {
                 // On the first line, which is the one describing the page.
                 let note = " (waited \(String(format: "%.1f", waited)) s: pacing \(site))"
                 if let nl = t.firstIndex(of: "\n") { r["text"] = t[..<nl] + note + t[nl...] } else { r["text"] = t + note }
             }
-            return show(r, tab: args["tab"] as? String, out: out, idOnly: idOnly, rows: tool == "table")
+            return show(r, snapshot: snapshot, tab: args["tab"] as? String, out: out, idOnly: idOnly, rows: tool == "table")
+        } catch let e as ToolError {
+            return Out.fail(e.msg, kind: e.kind, tab: args["tab"] as? String)
         } catch let f as Failure {
             return Out.fail(f.msg, kind: f.kind, tab: args["tab"] as? String)
         } catch {
@@ -149,7 +156,7 @@ enum Client {
         }
     }
 
-    private static func show(_ r: [String: Any], tab: String?, out: String?, idOnly: Bool = false, rows: Bool = false) -> Int32 {
+    private static func show(_ r: [String: Any], snapshot: Downloads.Snapshot?, tab: String?, out: String?, idOnly: Bool = false, rows: Bool = false) -> Int32 {
         var text = r["text"] as? String ?? ""
         let images = r["img"] as? [String] ?? []
         let tab = r["tab"] as? String ?? tab
@@ -171,8 +178,8 @@ enum Client {
         guard r["ok"] as? Bool == true else { return Out.fail(split(text).data, kind: r["kind"] as? String ?? "error", tab: tab) }
         var (data, notes) = split(text)
         // The action started a download: wait for it here, never in the daemon, and name the file.
-        if r["dl"] as? Bool == true {
-            let (paths, line) = Downloads.afterAction()
+        if r["dl"] as? Bool == true, let snapshot {
+            let (paths, line) = Downloads.afterAction(snapshot)
             data += " · " + line
             if Out.json, !paths.isEmpty { Out.fields["files"] = paths }
         }

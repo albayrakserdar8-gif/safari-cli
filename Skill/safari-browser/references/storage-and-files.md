@@ -60,7 +60,7 @@ safari t5 drop --background --sel '.dropzone' --text 'plain text'
 safari t5 shot --full --background -o page.jpg
 ```
 
-Requires an already selected tab. If capture fails, keep Safari in the background and use `pdf` or `text`. Scrolls one screen at a time and stacks the captures, 12 screens at most (about 10,000 px of a page in a normal window; a cut result says `top N of M px`). For a long article, `pdf` or `text` is the better whole-page copy. Fixed bars appear once. About 0.5 s per screen. Pages that scroll an inner box show only their first screen. Another width: open a separate window and `resize` it first (see `selectors.md`).
+Requires an already selected tab. If capture fails, keep Safari in the background and use `pdf` or `text`. Scrolls one screen at a time and stacks the captures, 12 screens at most (about 10,000 px of a page in a normal window; a cut result says `top N of M px`). For a long article, `pdf` or `text` is the better whole-page copy. Fixed bars appear once. About 0.5 s per screen. Pages that scroll an inner box show only their first screen. Use `resize` on an agent tab for another width. It moves a shared normal tab to its own window. For private tabs use `open --private --window` first.
 
 ## Video
 
@@ -69,4 +69,4 @@ safari t5 video start -o run.mp4   # the tab's window, HEVC .mp4 (default: a tem
 safari t5 video stop               # → run.mp4 2.1 MB (12.3 s, 370 frames, 2880x1800 HEVC)
 ```
 
-One recording at a time, at most 10 minutes. The tab must be the visible one in a window on this desktop (`show`, or `resize` it into its own window); macOS does not draw windows on other desktops.
+Requires Screen Recording permission. Switching tabs changes what is recorded. Existing files are replaced only after validation. One recording at a time, at most 10 minutes. The tab must be the visible one in a window on this desktop (`show`, or `resize` it into its own window); macOS does not draw windows on other desktops.

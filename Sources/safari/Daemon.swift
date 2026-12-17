@@ -117,7 +117,7 @@ final class Daemon {
 
         let d = Daemon()
         Thread.detachNewThread { d.acceptLoop(fd) }
-        DispatchQueue.main.async {
+        DispatchQueue.main.async { [d] in
             d.touch()
             d.reaper = Timer.scheduledTimer(withTimeInterval: min(300, max(5, Daemon.reapLimit / 2)), repeats: true) { [weak d] _ in d?.reap(Daemon.reapLimit) }
         }

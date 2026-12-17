@@ -32,7 +32,7 @@
 ## Frames and hidden content
 
 - Iframes appear as `--- frame f1 <url>` blocks with refs like `f1e5`. `(N iframes not read …)` names frames out of reach; do not act in them.
-- Shadow-root content, and text only an attribute holds (exact dates behind "Jul 15"), needs `js`: `js 'document.querySelector("relative-time").getAttribute("datetime")'`.
+- `read` and `text` include open and script-created closed shadow roots. Declarative closed roots are inaccessible even to page JS. Text held only in attributes (exact dates behind "Jul 15") needs `js`: `js 'document.querySelector("relative-time").getAttribute("datetime")'`.
 
 ## Screenshots
 
